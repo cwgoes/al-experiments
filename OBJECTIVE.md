@@ -37,11 +37,11 @@ A computation with the following operations:
 - `(fail error)` — abort the entire transaction
 - Pure computation and return
 
-Behaviors are plain closures: `(lambda (msg) ...)`. If a future representation needs to be inspectable/serializable, swap in a data structure the executor interprets.
+Behaviors are Code — quoted s-expressions `'(lambda (msg) ...)` — interpreted by the executor via `eval`. This makes behaviors inspectable (they're data), serializable, and mutable via `set-code` messages in history.
 
 ### Object
 
-Defined by `(id . behavior)` where behavior is `(lambda (msg) ...)`.
+Defined by `(id . code)` where code is `'(lambda (msg) ...)` — a quoted s-expression.
 
 No inherent mutable state. State is derived by the behavior folding over its own message history via `(read-history)`. An object can only read its own history — never another object's. All inter-object information flows through `send`/response.
 
@@ -76,7 +76,7 @@ Used by executor, not exposed as Program operations. Semantically derived from s
 ### SC-2: Program operations and transaction executor
 **Status:** Done
 **Files:** `al.scm` (lines 49–219)
-**Verification:** `csi -script al.scm` → tests cover send, read-history, read-self, read-caller, create, fail, atomicity, rollback
+**Verification:** `csi -script al.scm` → tests cover send, read-history, read-self, read-caller, create, fail, atomicity, rollback. Executor uses `eval(current-code(oid, S))` — behaviors are Code (quoted s-expressions), not closures.
 
 ### SC-3: Object system and derived operations
 **Status:** Done
@@ -85,8 +85,8 @@ Used by executor, not exposed as Program operations. Semantically derived from s
 
 ### SC-4: Scenario tests and invariant checks
 **Status:** Done
-**Files:** `al.scm` (lines 224–449), `bank.scm` (lines 218–398)
-**Verification:** `csi -script bank.scm` → 30/30 tests (13 core + 17 bank) covering deterministic replay, referential integrity, value conservation, access control, retirement finality
+**Files:** `al.scm` (lines 224–587), `bank.scm` (lines 218–387)
+**Verification:** `csi -script bank.scm` → 36/36 tests (19 core + 17 bank) covering deterministic replay, referential integrity, value conservation, access control, retirement finality, set-code behavior mutation, immutability-by-default, access-controlled upgrades, code inspection
 
 *Criteria are exploratory and will be refined as prototypes progress.*
 
@@ -94,7 +94,8 @@ Used by executor, not exposed as Program operations. Semantically derived from s
 
 **In scope:**
 - Chicken Scheme prototype of event-sourcing kernel + object system
-- Behaviors as plain closures
+- Behaviors as Code (quoted s-expressions), interpreted via `eval`
+- Mutable behaviors via `set-code` convention (immutable by default)
 - Scenario tests and invariant checks
 
 **Out of scope:**
@@ -102,7 +103,7 @@ Used by executor, not exposed as Program operations. Semantically derived from s
 - Class hierarchy, inheritance, method dispatch
 - Cached/materialized state
 - Asynchronous messaging or step limits
-- Inspectable/serializable function representations
+- ~~Inspectable/serializable function representations~~ (now in scope: behaviors are Code)
 - Concurrent transaction isolation (single-threaded)
 - Cryptographic components (ZK proofs, resource machine)
 

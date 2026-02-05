@@ -23,10 +23,10 @@
   (any (lambda (msg) (equal? msg '(retire))) history))
 
 (define (make-note-behavior denom initial-owner)
-  (lambda (msg)
+  `(lambda (msg)
     (al-read-history (lambda (history)
       (al-read-caller (lambda (caller)
-        (let ((owner (note-derive-owner initial-owner history)))
+        (let ((owner (note-derive-owner ,initial-owner history)))
           (cond
             ((note-retired? history)
              (al-fail '(note-retired)))
@@ -36,7 +36,7 @@
 
             ((equal? msg '(get-value))
              (if (eqv? caller owner)
-                 (al-return denom)
+                 (al-return ,denom)
                  (al-fail (list 'unauthorized 'get-value caller))))
 
             ((and (pair? msg) (eq? (car msg) 'set-owner))
@@ -97,9 +97,9 @@
         (account-retire-notes (cdr note-ids) then-program)))))
 
 (define (make-account-behavior name bank-id)
-  (lambda (msg)
+  `(lambda (msg)
     (al-read-caller (lambda (caller)
-      (if (not (eqv? caller bank-id))
+      (if (not (eqv? caller ,bank-id))
           (al-fail (list 'unauthorized caller))
           (al-read-history (lambda (history)
             (let ((my-notes (account-derive-notes history)))
@@ -161,7 +161,7 @@
                 (al-return 'ok)))))))))))
 
 (define bank-behavior
-  (lambda (msg)
+  '(lambda (msg)
     (cond
       ;; Self-record messages
       ((and (pair? msg) (eq? (car msg) 'record))

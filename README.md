@@ -17,10 +17,12 @@ Chicken Scheme prototype of the AL (Anoma-Level language) event-sourcing kernel 
 ### Behaviors
 
 ```
-Beh = Msg → Program(Val)
+Code = S-expression (data)
+Beh  = Msg → Program(Val)
+eval : Code → Beh
 ```
 
-A behavior is a function from a message to a program that returns a value.
+A behavior is a function from a message to a program that returns a value. Behaviors are represented as **Code** — quoted s-expressions (data) — which the executor interprets via `eval`. This makes behaviors inspectable, serializable, and mutable via `set-code` messages.
 
 ### Program
 
@@ -39,10 +41,10 @@ Program(A) = Return(a : A)
 A committed transaction record:
 
 ```
-Event = (C : ObjID ⇀ Beh,  D : ObjID → Msg*)
+Event = (C : ObjID ⇀ Code,  D : ObjID → Msg*)
 ```
 
-C maps created object IDs to behaviors. D maps object IDs to messages delivered during this transaction.
+C maps created object IDs to Code (behavior data). D maps object IDs to messages delivered during this transaction.
 
 ### EventLog
 
@@ -59,7 +61,7 @@ No other primitive operations.
 ### Transaction State
 
 ```
-S = (L : EventLog,  C : ObjID ⇀ Beh,  D : ObjID → Msg*,  n : ℕ)
+S = (L : EventLog,  C : ObjID ⇀ Code,  D : ObjID → Msg*,  n : ℕ)
 ```
 
 - L — committed log (read-only during transaction)
@@ -89,9 +91,16 @@ behavior(oid, S) =
 history(oid, S) = committed(oid, S.L) ++ S.D(oid)
   where committed(oid, L) =
     concat[filter(λ(o,_). o = oid, L[i].D) | i ← 1..|L|]
+
+current-code(oid, S) =
+  fold(λ(msg, code). if msg = (set-code c) then c else code,
+       behavior(oid, S),
+       history(oid, S))
 ```
 
 history(⊤, S) = [] always.
+
+`current-code` scans the object's full history for `(set-code <code>)` messages, keeping the last one. Falls back to the creation code if no `set-code` found. This is a **convention**, not a core operation — the behavior must explicitly handle and accept `set-code` messages for them to appear in history.
 
 ### Evaluation
 
@@ -115,7 +124,8 @@ exec(Create(b, k), ctx, caller, S) =
 
 exec(Send(oid, m, k), ctx, caller, S) =
   if ¬exists?(oid, S) then ⊥
-  let b = behavior(oid, S)
+  let code = current-code(oid, S)
+  let b = eval(code)
   case exec(b(m), oid, ctx, S) of
     ⊥        → ⊥
     (v, S') → let S'' = S'{D := S'.D[oid ↦ S'.D(oid) ++ [m]]}
@@ -176,6 +186,18 @@ ReadHistory in context ctx returns history(ctx, S)
 ```
 
 No operation in Program accepts an ObjID and returns a history. Inter-object information flows only through Send/response.
+
+### Behavior Mutation (set-code)
+
+Objects are **immutable by default**. Behavior mutation is a convention, not a core mechanism:
+
+1. `set-code` is a regular message `(set-code <code>)`. The behavior must handle it explicitly.
+2. **Old code gates new code.** When `(set-code new-code)` arrives, the currently-running behavior decides whether to accept. The new code activates on the *next* message.
+3. **Inspectable.** The handler can examine the proposed code `(cadr msg)` and reject it.
+4. **Auditable.** Code changes are messages in history — visible and replayable.
+5. **Read-your-writes.** A `set-code` accepted in a transaction takes effect for subsequent sends in the same transaction (via in-tx delivered messages in history).
+
+Objects that don't handle `set-code` reject it (behavior falls to else → fail), preserving immutability.
 
 ## Example: Bank
 

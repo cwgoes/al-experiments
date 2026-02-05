@@ -147,6 +147,16 @@
            (if entry (cdr entry) '()))))
     (append committed in-tx)))
 
+(define (current-code oid state)
+  (let ((creation-code (get-behavior oid state))
+        (history (get-history oid state)))
+    (fold (lambda (msg code)
+            (if (and (pair? msg) (eq? (car msg) 'set-code))
+                (cadr msg)
+                code))
+          creation-code
+          history)))
+
 ;;; ============================================================
 ;;; Executor
 ;;; ============================================================
@@ -186,7 +196,8 @@
            (k (cadddr program)))
        (if (not (object-exists? oid state))
            (abort (list 'fail (list 'nonexistent-object oid)))
-           (let* ((b (get-behavior oid state))
+           (let* ((code (current-code oid state))
+                  (b (eval code))
                   ;; behavior runs WITHOUT current message in history
                   (result (exec (b msg) oid ctx state abort))
                   (v (car result))
@@ -244,7 +255,7 @@
 ;; --- Echo object: returns whatever message it receives ---
 
 (define echo-behavior
-  (lambda (msg) (al-return msg)))
+  '(lambda (msg) (al-return msg)))
 
 (run-test "echo object"
   (lambda ()
@@ -258,7 +269,7 @@
 ;; --- read-self returns object identity ---
 
 (define self-aware-behavior
-  (lambda (msg)
+  '(lambda (msg)
     (al-read-self (lambda (my-id)
       (al-return (list 'i-am my-id))))))
 
@@ -277,14 +288,14 @@
   (lambda ()
     (let ((result (run (al-create
                          ;; target: returns its caller's identity
-                         (lambda (msg)
+                         '(lambda (msg)
                            (al-read-caller (lambda (caller)
                              (al-return caller))))
                          (lambda (target-id)
                            ;; sender: forwards to target when messaged
                            (al-create
-                             (lambda (msg)
-                               (al-send target-id 'ping (lambda (r) (al-return r))))
+                             `(lambda (msg)
+                               (al-send ,target-id 'ping (lambda (r) (al-return r))))
                              (lambda (sender-id)
                                ;; top-level tells sender to go
                                (al-send sender-id 'go (lambda (caller-seen)
@@ -309,16 +320,16 @@
                     ;; create owned object that only accepts messages from its owner
                     (al-create echo-behavior (lambda (owner-id)
                       (al-create
-                        (lambda (msg)
+                        `(lambda (msg)
                           (al-read-caller (lambda (caller)
-                            (if (eqv? caller owner-id)
+                            (if (eqv? caller ,owner-id)
                                 (al-return 'accepted)
                                 (al-fail (list 'unauthorized caller))))))
                         (lambda (owned-id)
                           ;; create a third object that tries to message the owned one
                           (al-create
-                            (lambda (msg)
-                              (al-send owned-id 'intrude (lambda (r) (al-return r))))
+                            `(lambda (msg)
+                              (al-send ,owned-id 'intrude (lambda (r) (al-return r))))
                             (lambda (intruder-id)
                               (al-send intruder-id 'go (lambda (r)
                                 (al-return r)))))))))
@@ -329,7 +340,7 @@
 ;; --- Counter: state derived from message history ---
 
 (define counter-behavior
-  (lambda (msg)
+  '(lambda (msg)
     (al-read-history (lambda (history)
       (let ((count (length (filter (lambda (m) (eq? m 'inc)) history))))
         (cond
@@ -375,8 +386,8 @@
   (lambda ()
     (let ((result (run (al-create echo-behavior (lambda (b-id)
                          (al-create
-                           (lambda (msg)
-                             (al-send b-id msg (lambda (response)
+                           `(lambda (msg)
+                             (al-send ,b-id msg (lambda (response)
                                (al-return (list 'forwarded response)))))
                            (lambda (a-id)
                              (al-send a-id 'test (lambda (response)
@@ -435,7 +446,7 @@
 (run-test "object creates another object"
   (lambda ()
     (let ((result (run (al-create
-                         (lambda (msg)
+                         '(lambda (msg)
                            (al-create echo-behavior (lambda (child-id)
                              (al-send child-id msg (lambda (response)
                                (al-return (list 'child-said response)))))))
@@ -445,5 +456,131 @@
                        empty-log)))
       (and (eq? (car result) 'ok)
            (equal? (cadr result) '(child-said hello))))))
+
+;; --- set-code: behavior mutation via history ---
+
+(run-test "set-code: changes behavior"
+  (lambda ()
+    (let ((result (run
+                    (al-create echo-behavior (lambda (oid)
+                      ;; echo accepts anything — set-code goes into history
+                      (al-send oid (list 'set-code counter-behavior) (lambda (_)
+                        ;; now oid uses counter behavior (current-code finds set-code in history)
+                        (al-send oid 'inc (lambda (_)
+                          (al-send oid 'inc (lambda (_)
+                            (al-send oid 'get (lambda (count)
+                              (al-return count)))))))))))
+                    empty-log)))
+      (and (eq? (car result) 'ok)
+           (eqv? (cadr result) 2)))))
+
+(run-test "set-code: immutable by default"
+  (lambda ()
+    (let ((result (run
+                    (al-create counter-behavior (lambda (oid)
+                      ;; counter doesn't handle set-code → else → al-fail
+                      (al-send oid (list 'set-code echo-behavior) (lambda (_)
+                        (al-return 'should-not-reach)))))
+                    empty-log)))
+      (eq? (car result) 'fail))))
+
+(run-test "set-code: owner-controlled upgrade"
+  (lambda ()
+    (let ((result (run
+                    ;; guarded object: accepts set-code only from sentinel (top-level)
+                    (al-create
+                      '(lambda (msg)
+                        (al-read-caller (lambda (caller)
+                          (cond
+                            ((eq? msg 'ping) (al-return 'pong))
+                            ((and (pair? msg) (eq? (car msg) 'set-code))
+                             (if (eqv? caller sentinel-id)
+                                 (al-return 'upgraded)
+                                 (al-fail '(unauthorized-upgrade))))
+                            (else (al-fail (list 'unknown msg)))))))
+                      (lambda (guarded-id)
+                        ;; top-level sends set-code — caller is sentinel → accepted
+                        (al-send guarded-id (list 'set-code echo-behavior)
+                          (lambda (r)
+                            ;; verify behavior changed: echo returns message
+                            (al-send guarded-id 'hello (lambda (r2)
+                              (al-return (list r r2))))))))
+                    empty-log)))
+      (and (eq? (car result) 'ok)
+           (equal? (cadr result) '(upgraded hello))))))
+
+(run-test "set-code: unauthorized upgrade rejected"
+  (lambda ()
+    (let ((result (run
+                    ;; same guarded object
+                    (al-create
+                      '(lambda (msg)
+                        (al-read-caller (lambda (caller)
+                          (cond
+                            ((eq? msg 'ping) (al-return 'pong))
+                            ((and (pair? msg) (eq? (car msg) 'set-code))
+                             (if (eqv? caller sentinel-id)
+                                 (al-return 'upgraded)
+                                 (al-fail '(unauthorized-upgrade))))
+                            (else (al-fail (list 'unknown msg)))))))
+                      (lambda (guarded-id)
+                        ;; attacker forwards set-code to guarded — caller is attacker, not sentinel
+                        (al-create
+                          `(lambda (msg)
+                            (al-send ,guarded-id (list 'set-code echo-behavior)
+                              (lambda (r) (al-return r))))
+                          (lambda (attacker-id)
+                            (al-send attacker-id 'go (lambda (r) (al-return r)))))))
+                    empty-log)))
+      (and (eq? (car result) 'fail)
+           (equal? (cadr result) '(unauthorized-upgrade))))))
+
+(run-test "set-code: code inspection"
+  (lambda ()
+    (let* (;; object that only accepts lambda code
+           (result1 (run
+                      (al-create
+                        '(lambda (msg)
+                          (cond
+                            ((and (pair? msg) (eq? (car msg) 'set-code))
+                             (if (and (pair? (cadr msg)) (eq? (car (cadr msg)) 'lambda))
+                                 (al-return 'accepted)
+                                 (al-fail '(invalid-code))))
+                            (else (al-return 'ok))))
+                        (lambda (oid)
+                          (al-send oid (list 'set-code '(lambda (msg) (al-return 'new)))
+                            (lambda (r) (al-return r)))))
+                      empty-log))
+           ;; same object type, but send non-lambda data
+           (result2 (run
+                      (al-create
+                        '(lambda (msg)
+                          (cond
+                            ((and (pair? msg) (eq? (car msg) 'set-code))
+                             (if (and (pair? (cadr msg)) (eq? (car (cadr msg)) 'lambda))
+                                 (al-return 'accepted)
+                                 (al-fail '(invalid-code))))
+                            (else (al-return 'ok))))
+                        (lambda (oid)
+                          (al-send oid (list 'set-code 42)
+                            (lambda (r) (al-return r)))))
+                      empty-log)))
+      (and (eq? (car result1) 'ok)
+           (eq? (cadr result1) 'accepted)
+           (eq? (car result2) 'fail)
+           (equal? (cadr result2) '(invalid-code))))))
+
+(run-test "set-code: read-your-writes in transaction"
+  (lambda ()
+    (let ((result (run
+                    (al-create echo-behavior (lambda (oid)
+                      ;; set-code and use new behavior in same transaction
+                      (al-send oid (list 'set-code counter-behavior) (lambda (_)
+                        (al-send oid 'inc (lambda (_)
+                          (al-send oid 'get (lambda (count)
+                            (al-return count)))))))))
+                    empty-log)))
+      (and (eq? (car result) 'ok)
+           (eqv? (cadr result) 1)))))
 
 (test-summary)

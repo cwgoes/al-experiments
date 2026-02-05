@@ -36,3 +36,34 @@
 - Property-based / generative testing (SC-4 currently uses scenario tests only)
 - Explore performance implications of O(history) state derivation
 - Consider snapshotting / caching as optimization
+
+## Session 2 — 2026-02-05
+
+### Accomplished
+- Replaced closure-based behaviors with Code (quoted s-expressions)
+- Added `current-code` derived operation: scans history for `(set-code <code>)`, falls back to creation code
+- Changed executor Send case: `eval(current-code(oid, S))` instead of directly calling closure
+- Converted all al.scm test behaviors (9 behaviors) from closures to quoted/quasiquoted s-exprs
+- Converted all bank.scm behavior constructors (make-note-behavior, make-account-behavior, bank-behavior) to return Code
+- Added 6 new set-code tests: behavior mutation, immutability-by-default, owner-controlled upgrade, unauthorized upgrade rejection, code inspection, read-your-writes
+- All 36/36 tests passing (19 core + 17 bank)
+- Updated formal model in README.md: Beh→Code, eval, current-code, Send rule, set-code semantics
+- Updated BANK.md, OBJECTIVE.md
+
+### Decisions
+- **Behaviors as Code** — quoted s-expressions `'(lambda ...)` instead of closures; executor evals
+- **set-code is a convention** — the executor scans history via `current-code`; behaviors handle `(set-code <code>)` as regular messages
+- **Immutable by default** — objects that don't handle set-code reject it (falls to else → fail)
+- **Old code gates new code** — running behavior decides whether to accept proposed code
+- **Quasiquote for captures** — behaviors that capture values from creation context use `` `(lambda ... ,captured ...) ``
+- **Helper functions stay as regular Scheme** — note-derive-owner, bank-do-transfer etc. are resolved from the interaction environment at eval time
+
+### Learnings
+- **Avoid: raw paren counting in deeply nested CPS** — very easy to be off by one in the nested send/lambda chains. Use a paren-depth checker.
+- **Prefer: quasiquote for splicing captured values** — `'(lambda ...)` for no captures, `` `(lambda ... ,var ...) `` for captures. Clean separation of template and data.
+- **Insight: eval + interaction environment** — Chicken Scheme's `eval` resolves free variables from the interaction environment, so helper functions defined at top level are available to eval'd Code without explicit imports.
+
+### Next
+- Explore code-as-data for serialization / wire protocol
+- Consider restricting eval to a sandbox environment
+- Property-based testing for set-code interactions

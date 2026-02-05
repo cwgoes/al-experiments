@@ -1,6 +1,6 @@
 # Bank System Model
 
-Example application built on the AL object system. See [README.md](README.md) for the underlying model.
+Example application built on the AL object system. See [README.md](README.md) for the underlying model. Behaviors are Code (quoted s-expressions), evaluated by the executor via `eval`. All bank object types are immutable by default (none handle `set-code`).
 
 ## Object Types
 
