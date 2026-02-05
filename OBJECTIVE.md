@@ -2,47 +2,111 @@
 
 ## Objective
 
-Experimental prototypes exploring the design space of AL (Anoma-Level language) — Anoma's programming language and abstract machine. The focus is on building working prototypes of core AL components to validate design decisions and discover implementation trade-offs.
+Chicken Scheme prototype of the AL (Anoma-Level language) event-sourcing kernel and object system, intended to validate design decisions before the Elixir implementation.
 
-Key areas from the AL design docs:
-- **Event-sourcing kernel** — append-only event log as single source of truth
-- **Relational object model** — objects with classes, slots, methods hydrated from event log
-- **Abstract machine** — Elixir/BEAM-based execution with transaction semantics
-- **Compiler pipeline** — Elixir → BEAM Bytecode → RISC0 C
-- **Resource machine integration** — cryptographic enforcement of validity rules
+## Design
+
+### EventLog
+
+The backing memory. A pure append-only list with three operations:
+
+- `(event-log-append event log)` → `(event-id . new-log)`
+- `(event-log-scan predicate log)` → list of event-ids
+- `(event-log-get event-id log)` → event or `#f`
+
+No other primitive operations. All higher-level queries are derived by scanning and getting.
+
+### Event
+
+A single committed transaction. Contains the net effects of program execution:
+
+- Objects created: `((object-id . behavior) ...)`
+- Messages delivered: `((object-id message ...) ...)` (grouped by object)
+
+One event per transaction. The log is a sequence of these.
+
+### Program
+
+A computation with the following operations:
+
+- `(send object-id message)` — send a message to an object, synchronously invoking its behavior and returning the response
+- `(read-history)` — read the current object's own message history (implicitly scoped to self)
+- `(read-self)` — read the current object's identity
+- `(read-caller)` — read the identity of the object that sent the current message (#f for top-level)
+- `(create behavior)` — create a new object with the given behavior, return its ID
+- `(fail error)` — abort the entire transaction
+- Pure computation and return
+
+Behaviors are plain closures: `(lambda (msg) ...)`. If a future representation needs to be inspectable/serializable, swap in a data structure the executor interprets.
+
+### Object
+
+Defined by `(id . behavior)` where behavior is `(lambda (msg) ...)`.
+
+No inherent mutable state. State is derived by the behavior folding over its own message history via `(read-history)`. An object can only read its own history — never another object's. All inter-object information flows through `send`/response.
+
+### Top-level Program
+
+Has a sentinel identity (`(read-self)` returns it) and empty history (`(read-history)` returns `'()`). Ephemeral — exists only for the duration of a single transaction.
+
+### Transaction
+
+The execution of a top-level program:
+
+- **Atomic commit**: on success, net effects (objects created, messages delivered) are packed into a single Event and appended to the log. On failure, nothing is appended.
+- **Full rollback**: `fail` anywhere — including in nested behaviors via `send` — aborts the entire transaction.
+- **Read-your-writes**: programs see uncommitted effects from completed sends earlier in the same transaction (in-transaction overlay maintained by executor). The current message is not in history during behavior execution — it is recorded after the behavior returns.
+- **Synchronous messaging**: `send` invokes the target's behavior immediately; that behavior may recursively `send`. Recursion is unbounded.
+
+### Derived Operations
+
+Used by executor, not exposed as Program operations. Semantically derived from scanning and getting over the EventLog:
+
+- **object-exists?** — scan for a creation event containing that object-id
+- **get-behavior** — find the creation event, extract behavior
+- **get-history** — scan all events for messages delivered to that id, collect in log order
 
 ## Success Criteria
 
-### SC-1: Event-sourcing kernel prototype
-**Status:** Pending
-**Files:** TBD
-**Verification:** Prototype demonstrates append-only event log with deterministic replay
+### SC-1: EventLog and core types
+**Status:** Done
+**Files:** `al.scm` (lines 1–107)
+**Verification:** `csi -script al.scm` → 13/13 tests passed
 
-### SC-2: Object model prototype
-**Status:** Pending
-**Files:** TBD
-**Verification:** Prototype demonstrates object hydration from event log with class/slot/method semantics
+### SC-2: Program operations and transaction executor
+**Status:** Done
+**Files:** `al.scm` (lines 49–219)
+**Verification:** `csi -script al.scm` → tests cover send, read-history, read-self, read-caller, create, fail, atomicity, rollback
 
-### SC-3: Transaction semantics prototype
-**Status:** Pending
-**Files:** TBD
-**Verification:** Prototype demonstrates atomic read-compute-append transaction model
+### SC-3: Object system and derived operations
+**Status:** Done
+**Files:** `al.scm` (lines 119–148)
+**Verification:** `csi -script al.scm` → tests cover object creation, messaging, derived ops, multi-transaction persistence
 
-*Criteria are exploratory and will be refined as experiments progress.*
+### SC-4: Scenario tests and invariant checks
+**Status:** Done
+**Files:** `al.scm` (lines 224–449), `bank.scm` (lines 218–398)
+**Verification:** `csi -script bank.scm` → 30/30 tests (13 core + 17 bank) covering deterministic replay, referential integrity, value conservation, access control, retirement finality
+
+*Criteria are exploratory and will be refined as prototypes progress.*
 
 ## Scope
 
 **In scope:**
-- Prototype implementations of AL components
-- Design space exploration and trade-off analysis
-- Benchmarking alternative approaches
+- Chicken Scheme prototype of event-sourcing kernel + object system
+- Behaviors as plain closures
+- Scenario tests and invariant checks
 
 **Out of scope:**
 - Production-ready implementation
-- Full resource machine integration
-- Cryptographic components (ZK proofs, etc.)
+- Class hierarchy, inheritance, method dispatch
+- Cached/materialized state
+- Asynchronous messaging or step limits
+- Inspectable/serializable function representations
+- Concurrent transaction isolation (single-threaded)
+- Cryptographic components (ZK proofs, resource machine)
 
 ## Dependencies
-- Elixir/BEAM runtime
+- Chicken Scheme 5
 - Reference: [AL Roadmap](https://forum.anoma.net/t/a-roadmap-for-al/2562)
 - Reference: [AL Abstract Machine Design](https://forum.anoma.net/t/al-design-doc-drafting-the-abstract-machine-for-elixir/2581)

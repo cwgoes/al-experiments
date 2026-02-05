@@ -1,0 +1,13 @@
+# Chicken Scheme compiled artifacts
+*.o
+*.so
+*.link
+*.import.scm
+*.build.sh
+
+# macOS
+.DS_Store
+
+# Editor backups
+*~
+*.swp
