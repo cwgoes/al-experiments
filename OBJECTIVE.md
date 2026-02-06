@@ -88,6 +88,11 @@ Used by executor, not exposed as Program operations. Semantically derived from s
 **Files:** `al.scm` (lines 224–587), `bank.scm` (lines 218–387)
 **Verification:** `csi -script bank.scm` → 36/36 tests (19 core + 17 bank) covering deterministic replay, referential integrity, value conservation, access control, retirement finality, set-code behavior mutation, immutability-by-default, access-controlled upgrades, code inspection
 
+### SC-5: Meta-Object Protocol
+**Status:** Done
+**Files:** `mop.scm`, `bank-mop.scm`
+**Verification:** `csi -script mop.scm` → 35/35 tests (19 core + 16 MOP) covering class creation, slot management, method dispatch, instantiation, access control (`_set-slot`, `_get-class`), single inheritance (method lookup, slot inheritance, method override), dynamic method addition, `mop-super`, and `get-superclass`. `csi -script bank-mop.scm` → 52/52 tests (19 core + 16 MOP + 17 bank) — same bank scenarios as SC-4 rewritten using MOP classes, slots, and method dispatch, validating the design.
+
 *Criteria are exploratory and will be refined as prototypes progress.*
 
 ## Scope
@@ -97,10 +102,11 @@ Used by executor, not exposed as Program operations. Semantically derived from s
 - Behaviors as Code (quoted s-expressions), interpreted via `eval`
 - Mutable behaviors via `set-code` convention (immutable by default)
 - Scenario tests and invariant checks
+- Meta-Object Protocol: classes, slots, method dispatch, single inheritance as conventions on the kernel
 
 **Out of scope:**
 - Production-ready implementation
-- Class hierarchy, inheritance, method dispatch
+- ~~Class hierarchy, inheritance, method dispatch~~ (now in scope: MOP)
 - Cached/materialized state
 - Asynchronous messaging or step limits
 - ~~Inspectable/serializable function representations~~ (now in scope: behaviors are Code)

@@ -199,8 +199,72 @@ Objects are **immutable by default**. Behavior mutation is a convention, not a c
 
 Objects that don't handle `set-code` reject it (behavior falls to else → fail), preserving immutability.
 
+## Meta-Object Protocol (MOP)
+
+Classes, slots, and dynamic method dispatch built as **conventions on the existing kernel**. No changes to `al.scm`. Classes and instances are regular AL objects with specific behavior patterns. Implementation: [mop.scm](mop.scm).
+
+### Class
+
+An AL object with a class behavior (produced by `make-class-behavior`). Handles:
+
+- `(define-slot name default)` — accept into history
+- `(define-method name code)` — accept into history
+- `(lookup method-name)` — scan history, delegate to superclass if not found
+- `(get-all-slots)` — collect own + inherited slots
+- `(instantiate (slot val) ...)` — create instance, initialize slots
+- `(get-superclass)` — return superclass ID or `#f`
+
+Superclass ID is baked in at class creation via quasiquote. Classes are not instances of metaclasses.
+
+### Instance
+
+An AL object with an instance behavior (produced by `make-instance-behavior`). Handles:
+
+- `(_set-slot name value)` — **self or class only** (caller guard)
+- `(_get-class)` — **self only** (caller guard)
+- Any other message — dispatched through class via `mop-dispatch`
+
+No public reserved names. All external messages route through method dispatch.
+
+### Slot
+
+A named value stored as `(_set-slot name value)` messages in instance history. Read via `mop-slot-value` which scans history (last-write-wins). Initialized during `instantiate` — class sends `_set-slot` for each slot with the provided init value or the class default.
+
+### Method Dispatch
+
+```
+Instance receives msg
+  → instance behavior sends (lookup method-name) to class
+  → class returns method Code
+  → instance does (eval method-code) to get a procedure
+  → calls (procedure msg) to get a Program
+  → executor runs Program in instance context
+```
+
+Methods run with `read-self` = instance, `read-history` = instance history, `read-caller` = whoever sent the original message. The class lookup is transparent.
+
+### Inheritance
+
+Single inheritance via superclass chain. `make-class-behavior` takes an optional superclass-id:
+
+- **Method lookup**: class scans own history first; if not found, delegates `(lookup ...)` to superclass
+- **Slot inheritance**: `get-all-slots` merges own slots over inherited slots (own overrides super)
+- **`mop-super`**: method code calls `mop-super` to invoke the superclass version of an overridden method
+
+### Convenience API
+
+```scheme
+(mop-define-class superclass-id slots methods k)
+```
+
+Creates a class, defines all slots and methods, then calls `k` with the class-id. Slots: `((name . default) ...)`. Methods: `((name . code) ...)`.
+
 ## Example: Bank
 
 A bank application built on the object system demonstrating ownership, access control, and value conservation. See [BANK.md](BANK.md) for the formal model.
 
 Three object types: **Bank** (singleton entry point), **Account** (per user, owned by bank), **Note** (denomination token, owned by account). Transfers use a UTXO-like pattern — input notes are retired and new notes minted for recipient and change. Implementation: [bank.scm](bank.scm).
+
+### Bank with MOP
+
+The same bank application rewritten using MOP classes and method dispatch. Same test scenarios, same invariants. Note, Account, and Bank become classes with slots and methods instead of hand-written behaviors. Implementation: [bank-mop.scm](bank-mop.scm).
